@@ -501,6 +501,7 @@ export const copy = {
   phaseStillWorking: 'Still working',
   phaseStillWorkingDetail:
     'You can leave this page; the reply keeps coming while this tab is open.',
+  progressHistory: (count: number) => `Progress history · ${count}`,
   elapsed: (s: number) => `${s}s`,
   notSent: 'Not sent',
   tryAgain: 'Try again',

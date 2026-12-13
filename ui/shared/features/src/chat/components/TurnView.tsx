@@ -156,7 +156,7 @@ function FileChips({ files }: { files: FilePart[] }) {
 }
 
 /** The only direct part that ticks each second: its elapsed time. */
-function Waiting({
+export function Waiting({
   live,
   agentName,
   now: fixed,
@@ -168,7 +168,35 @@ function Waiting({
   const now = useNow(1000, fixed)
   const secs = Math.max(0, Math.floor((now - live.startedAt) / 1000))
   const label = live.phase === 'creating' ? copy.phaseStarting : copy.phaseWaiting(agentName)
-  return <WaitingLine label={label} secs={secs} />
+  const activity = live.state.activity
+  const latest = activity.at(-1)
+  return (
+    <div className="space-y-2 text-sm text-muted-foreground">
+      <WaitingLine label={label} secs={secs} />
+      {latest ? (
+        <p className="break-words whitespace-pre-line" data-testid="latest-progress">
+          {latest}
+        </p>
+      ) : null}
+      {activity.length ? (
+        <details>
+          <summary className="cursor-pointer select-none">
+            {copy.progressHistory(activity.length)}
+          </summary>
+          <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs">
+            {[...activity].reverse().map((text, index) => (
+              <li
+                key={`${activity.length - index}-${text}`}
+                className="break-words whitespace-pre-line"
+              >
+                {text}
+              </li>
+            ))}
+          </ol>
+        </details>
+      ) : null}
+    </div>
+  )
 }
 
 /**
