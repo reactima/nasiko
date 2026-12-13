@@ -12,6 +12,7 @@ use uuid::Uuid;
 struct StubAgent {
     seen: Arc<Mutex<Vec<Value>>>,
     traceparents: Arc<Mutex<Vec<String>>>,
+    user_ids: Arc<Mutex<Vec<String>>>,
 }
 
 async fn stub_agent_handler(
@@ -26,6 +27,13 @@ async fn stub_agent_handler(
             .unwrap()
             .push(traceparent.to_string());
     }
+    agent.user_ids.lock().unwrap().push(
+        headers
+            .get(nasiko_agent_proxy::headers::HEADER_X_USER_ID)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string(),
+    );
     let req: Value = serde_json::from_slice(&body).unwrap_or_default();
     let task_id = req["params"]["message"]["taskId"]
         .as_str()
@@ -1336,5 +1344,21 @@ async fn an_earlier_file_whose_bytes_are_gone_is_left_out_not_refused() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(filenames_per_call(&agent), [vec!["kept.png"]]);
 
+    server.cleanup().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn web_chat_forwards_authenticated_identity_to_private_agents() {
+    // A text-only turn must not depend on attachment storage.
+    let server = common::TestServer::start_with_storage(Arc::new(ReadsFail)).await;
+    let (_, user) = admin_and_member(&server, "chat-identity").await;
+    let sid = create_session(&server, &user).await;
+    let (url, agent, handle) = start_stub_agent().await;
+    let agent_id = seed_running_agent(&server, &user, &url).await;
+    let (status, body) = send_turn(&server, &user, Some(agent_id), &sid, &[], vec![]).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(*agent.user_ids.lock().unwrap(), vec![user.id]);
+    handle.abort();
     server.cleanup().await;
 }

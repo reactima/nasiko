@@ -970,7 +970,16 @@ pub(crate) async fn orchestrator_stream(
         .with_timeout(std::time::Duration::from_secs(
             state.config.agent_call_timeout_secs,
         ))
-        .with_headers(vec![("traceparent".to_string(), traceparent)]);
+        .with_headers(vec![
+            (
+                nasiko_agent_proxy::headers::HEADER_TRACEPARENT.to_string(),
+                traceparent,
+            ),
+            (
+                nasiko_agent_proxy::headers::HEADER_X_USER_ID.to_string(),
+                user_id.to_string(),
+            ),
+        ]);
 
     // Each agent the orchestrator calls authenticates to /api/mcp with its own
     // deploy-time MCP_GATEWAY_TOKEN; the user binding rides the forwarded
@@ -2036,7 +2045,11 @@ async fn agent_stream(
         for (name, value) in &target.headers {
             req = req.header(name, value);
         }
-        req
+        // Use the authenticated turn owner, never caller-supplied metadata or headers.
+        req.header(
+            nasiko_agent_proxy::headers::HEADER_X_USER_ID,
+            user_id.to_string(),
+        )
     };
 
     // In flight until the agent's reply is complete. Starts as `Error`, so the early returns

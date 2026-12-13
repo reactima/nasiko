@@ -1443,7 +1443,7 @@ fn reply_references_file(reply: &str, name: &str) -> bool {
 ///
 /// Returns the `file_parts` array, or `None` when the agent isn't `--writable`
 /// or its reply named no existing workspace file.
-async fn capture_turn_files(
+pub(crate) async fn capture_turn_files(
     state: &AppState,
     session_id: &str,
     message_id: Uuid,

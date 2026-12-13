@@ -629,7 +629,9 @@ pub async fn agent_proxy(
 
     let mut builder = Response::builder().status(status.as_u16());
     for (name, value) in resp_headers.iter() {
-        builder = builder.header(name, value);
+        if should_forward_response_header(name.as_str()) {
+            builder = builder.header(name, value);
+        }
     }
 
     if is_stream {
@@ -640,7 +642,7 @@ pub async fn agent_proxy(
         // the collected assistant text when the stream ends (Drop also covers
         // a client disconnect mid-stream).
         let tap = SseReplyTap::new(
-            state.db.clone(),
+            &state,
             state.hitl_store.clone(),
             persist_info.as_ref().map(|i| i.session_id.clone()),
             agent_id,
@@ -812,17 +814,36 @@ pub async fn agent_proxy(
                 tracing::error!(session_id = %info.session_id, "agent proxy: HITL pause detected but caller's user id didn't parse — pause not persisted");
             }
         } else if let Some(agent_text) = extract_agent_reply_text(rpc_val) {
-            let db = state.db.clone();
+            let state = state.clone();
             let session_id = info.session_id.clone();
+            let flow_id = flow_ctx.flow_id.clone();
             tokio::spawn(async move {
-                let _ = sqlx::query(
-                    "INSERT INTO chat_messages (session_id, role, content) VALUES ($1, $2, $3)",
+                let message_id: Option<Uuid> = sqlx::query_scalar(
+                    "INSERT INTO chat_messages (session_id, role, content) VALUES ($1, $2, $3) RETURNING id",
                 )
                 .bind(&session_id)
                 .bind("assistant")
                 .bind(&agent_text)
-                .execute(&db)
-                .await;
+                .fetch_one(&state.db)
+                .await
+                .map_err(|e| {
+                    tracing::warn!(%session_id, error=%e, "agent proxy: failed to persist assistant reply");
+                    e
+                })
+                .ok();
+                if let Some(message_id) = message_id {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        crate::chat::routes::capture_turn_files(
+                            &state,
+                            &session_id,
+                            message_id,
+                            Some(&flow_id),
+                            &agent_text,
+                        ),
+                    )
+                    .await;
+                }
             });
         }
     }
@@ -840,6 +861,21 @@ pub async fn agent_proxy(
         tracing::error!(error = %e, %agent_id, "agent proxy: failed to build response");
         StatusCode::INTERNAL_SERVER_ERROR
     })
+}
+
+fn should_forward_response_header(name: &str) -> bool {
+    !matches!(
+        name,
+        "connection"
+            | "content-length"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+    )
 }
 
 /// The answer to a request whose agent could not be resolved: its status, and a `Retry-After`
@@ -1858,6 +1894,7 @@ struct SseReplyTap {
     /// False for an agent→agent leg: the flow is the calling agent's, so this proxy never
     /// completes it.
     owns_flow: bool,
+    state: AppState,
     db: sqlx::PgPool,
     hitl_store: std::sync::Arc<dyn nasiko_hitl::HitlStore>,
     /// Chat session to persist the collected reply into — absent for proxied
@@ -1883,7 +1920,7 @@ struct SseReplyTap {
 
 impl SseReplyTap {
     fn new(
-        db: sqlx::PgPool,
+        state: &AppState,
         hitl_store: std::sync::Arc<dyn nasiko_hitl::HitlStore>,
         session_id: Option<String>,
         agent_id: Uuid,
@@ -1893,7 +1930,8 @@ impl SseReplyTap {
     ) -> Self {
         Self {
             owns_flow,
-            db,
+            state: state.clone(),
+            db: state.db.clone(),
             hitl_store,
             session_id,
             agent_id,
@@ -2086,19 +2124,39 @@ impl Drop for SseReplyTap {
             return;
         }
 
-        let db = self.db.clone();
+        let state = self.state.clone();
+        let db = state.db.clone();
         let session_id = self.session_id.take();
+        let flow_id = self.flow_id.clone();
         let text = self.collector.finish();
         handle.spawn(async move {
             if let (Some(session_id), Some(text)) = (session_id, text) {
-                let _ = sqlx::query(
-                    "INSERT INTO chat_messages (session_id, role, content) VALUES ($1, $2, $3)",
+                let message_id: Option<Uuid> = sqlx::query_scalar(
+                    "INSERT INTO chat_messages (session_id, role, content) VALUES ($1, $2, $3) RETURNING id",
                 )
                 .bind(&session_id)
                 .bind("assistant")
                 .bind(&text)
-                .execute(&db)
-                .await;
+                .fetch_one(&db)
+                .await
+                .map_err(|e| {
+                    tracing::warn!(%session_id, error=%e, "agent proxy: failed to persist assistant reply");
+                    e
+                })
+                .ok();
+                if let Some(message_id) = message_id {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        crate::chat::routes::capture_turn_files(
+                            &state,
+                            &session_id,
+                            message_id,
+                            Some(&flow_id),
+                            &text,
+                        ),
+                    )
+                    .await;
+                }
             }
         });
         // Stream ended (or the client disconnected): close the flow row, if it is this proxy's.
@@ -2112,7 +2170,7 @@ impl Drop for SseReplyTap {
 mod tests {
     use super::{
         SseReplyText, message_send_context_id, names_task_path, resolve_forwarded_path,
-        resolve_refusal,
+        resolve_refusal, should_forward_response_header,
     };
     use crate::agent_resolver::ResolveError;
     use axum::http::{
@@ -2141,6 +2199,25 @@ mod tests {
         ] {
             assert!(!names_task_path(path), "{path}");
         }
+    }
+
+    #[test]
+    fn response_headers_are_rebuilt_without_connection_framing() {
+        for name in [
+            "connection",
+            "content-length",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
+        ] {
+            assert!(!should_forward_response_header(name), "forwarded {name}");
+        }
+        assert!(should_forward_response_header("content-type"));
+        assert!(should_forward_response_header("a2a-version"));
     }
 
     #[test]
