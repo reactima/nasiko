@@ -103,6 +103,11 @@ async function run(opts: SignOutOptions): Promise<SignOutResult> {
       broadcastSession({ type: 'signed-out', failed: true })
       return 'logout-failed'
     })
+    try {
+      sessionStorage.setItem('nasiko_oidc_prompt', 'select_account')
+    } catch {
+      // Storage unavailable (private mode / blocked).
+    }
     await opts.navigate({
       to: '/login',
       search: result === 'logout-failed' ? { signout: 'failed' } : {},

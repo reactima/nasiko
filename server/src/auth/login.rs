@@ -34,6 +34,7 @@ pub fn non_login_public_router(login_limiter: crate::rate_limit::RateLimiter) ->
 
     Router::new()
         .merge(credential_routes)
+        .merge(super::oidc::public_router())
         .route("/api/auth/tokens/validate", post(token_validate))
         .route("/api/auth/sso/session", get(sso_session))
         // A browser sign-in vouched for by the dashboard: `start` binds a state

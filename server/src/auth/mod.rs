@@ -4,6 +4,7 @@ pub mod claims;
 pub mod delegate;
 pub mod login;
 pub mod middleware;
+pub mod oidc;
 pub mod rbac;
 
 pub use agent_caller::{AgentCallerAuth, require_user_or_agent};

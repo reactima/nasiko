@@ -58,6 +58,8 @@ export const Route = createFileRoute('/login')({
     password: opt(z.literal('changed')),
     // Back from a `loginMethods` slot's provider (EE single sign-on): its cookie is set, or `#error=<code>` says why not.
     signin: opt(z.literal('external')),
+    // Emergency local password form toggle when OIDC SSO is primary.
+    local: opt(z.union([z.literal('1'), z.literal(1)])),
   }),
   component: LoginPage,
 })
@@ -70,10 +72,55 @@ const loginSchema = z.object({
 type LoginValues = z.infer<typeof loginSchema>
 
 function LoginPage() {
-  const { redirect, expired, signout, password, signin } = Route.useSearch()
+  const { redirect, expired, signout, password, signin, local } = Route.useSearch()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { loginMethods: LoginMethods, passwordSignIn } = useSlots()
+  const [oidcConfig, setOidcConfig] = useState<{
+    enabled: boolean
+    provider_label: string
+    allow_local_login: boolean
+    login_url: string
+  } | null>(null)
+  useEffect(() => {
+    let active = true
+    void apiFetch<{
+      enabled: boolean
+      provider_label: string
+      allow_local_login: boolean
+      login_url: string
+    }>('/api/auth/oidc/config')
+      .then((cfg) => {
+        if (active) setOidcConfig(cfg)
+      })
+      .catch(() => {
+        if (active) setOidcConfig(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+  const [needsAccountPicker] = useState(() => {
+    try {
+      return sessionStorage.getItem('nasiko_oidc_prompt') === 'select_account'
+    } catch {
+      return false
+    }
+  })
+  const startOidcLogin = (prompt?: 'select_account' | 'login') => {
+    if (!oidcConfig) return
+    try {
+      sessionStorage.removeItem('nasiko_oidc_prompt')
+    } catch {
+      // Storage unavailable.
+    }
+    markExternalSignIn()
+    const params = new URLSearchParams({ return_to: returnTo })
+    if (prompt) params.set('prompt', prompt)
+    window.location.assign(`${oidcConfig.login_url}?${params.toString()}`)
+  }
+  const showPasswordForm =
+    passwordSignIn && (!oidcConfig?.enabled || oidcConfig.allow_local_login || String(local) === '1')
   const hash = useLocation({ select: (l) => l.hash })
   const externalError =
     signin === 'external'
@@ -206,7 +253,45 @@ function LoginPage() {
                   ? copy.login.expired
                   : copy.login.tagline}
             </p>
-            {passwordSignIn ? (
+            {oidcConfig?.enabled ? (
+              <div className="mt-3 flex flex-col gap-3">
+                {externalError ? (
+                  <Alert role="alert" variant="destructive">
+                    <CircleAlert aria-hidden />
+                    <AlertDescription>
+                      SSO sign-in failed ({externalError}). Please try again.
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                <Button
+                  type="button"
+                  size="lg"
+                  className="h-13 w-full rounded-[10px] text-[15px]"
+                  disabled={busy || retrying || finishing}
+                  onClick={() =>
+                    startOidcLogin(needsAccountPicker ? 'select_account' : undefined)
+                  }
+                >
+                  {finishing ? <Spinner aria-hidden /> : null}
+                  {finishing
+                    ? copy.login.submitting
+                    : `Sign in with ${oidcConfig.provider_label || 'SSO'}`}
+                  {finishing ? null : <ArrowRight aria-hidden />}
+                </Button>
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <button
+                    type="button"
+                    disabled={busy || retrying || finishing}
+                    onClick={() => startOidcLogin('select_account')}
+                    className="cursor-pointer underline-offset-4 transition hover:text-foreground hover:underline disabled:opacity-50"
+                  >
+                    Switch {oidcConfig.provider_label || 'SSO'} account
+                  </button>
+                  {needsAccountPicker ? <span>Signed out of Nasiko</span> : null}
+                </div>
+              </div>
+            ) : null}
+            {showPasswordForm ? (
               <form className="mt-3" onSubmit={(e) => void form.handleSubmit(submit)(e)}>
                 <FieldGroup className="gap-5.5">
                   <Field data-invalid={!!errors.username} className="gap-2">
@@ -266,7 +351,7 @@ function LoginPage() {
                 </FieldGroup>
               </form>
             ) : null}
-            {passwordSignIn ? <ForgotPasswordLink /> : null}
+            {showPasswordForm ? <ForgotPasswordLink /> : null}
             {LoginMethods ? (
               <LoginMethods
                 returnTo={returnTo}
