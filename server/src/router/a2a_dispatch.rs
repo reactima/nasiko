@@ -966,20 +966,35 @@ pub(crate) async fn orchestrator_stream(
     // card / discovery fetches, where a long hang is the wrong behaviour. This
     // client makes real agent turns, including the `message/send` fallback taken
     // by agents that reject `message/stream`, so it carries the agent budget.
+    let (caller_email, caller_org_id) =
+        crate::openfga::resolve_caller_headers(&state.db, user_id, "").await;
+    let mut dispatch_headers = vec![
+        (
+            nasiko_agent_proxy::headers::HEADER_TRACEPARENT.to_string(),
+            traceparent,
+        ),
+        (
+            nasiko_agent_proxy::headers::HEADER_X_USER_ID.to_string(),
+            user_id.to_string(),
+        ),
+    ];
+    if let Some(email) = caller_email {
+        dispatch_headers.push((
+            nasiko_agent_proxy::headers::HEADER_X_USER_EMAIL.to_string(),
+            email,
+        ));
+    }
+    if let Some(org_id) = caller_org_id {
+        dispatch_headers.push((
+            nasiko_agent_proxy::headers::HEADER_X_ORG_ID.to_string(),
+            org_id,
+        ));
+    }
     let a2a_client = nasiko_react_agent::A2aClient::with_http_client(state.agent_client.clone())
         .with_timeout(std::time::Duration::from_secs(
             state.config.agent_call_timeout_secs,
         ))
-        .with_headers(vec![
-            (
-                nasiko_agent_proxy::headers::HEADER_TRACEPARENT.to_string(),
-                traceparent,
-            ),
-            (
-                nasiko_agent_proxy::headers::HEADER_X_USER_ID.to_string(),
-                user_id.to_string(),
-            ),
-        ]);
+        .with_headers(dispatch_headers);
 
     // Each agent the orchestrator calls authenticates to /api/mcp with its own
     // deploy-time MCP_GATEWAY_TOKEN; the user binding rides the forwarded
@@ -2026,6 +2041,8 @@ async fn agent_stream(
     // No per-request MCP credential: the agent authenticates to /api/mcp with
     // its own deploy-time MCP_GATEWAY_TOKEN; the forwarded traceparent + the
     // flow_participants record written above carry the user binding.
+    let (caller_email, caller_org_id) =
+        crate::openfga::resolve_caller_headers(&state.db, user_id, "").await;
     let build_agent_req = |target: &nasiko_runtime::ForwardTarget| {
         let mut req = state
             .agent_client
@@ -2046,10 +2063,17 @@ async fn agent_stream(
             req = req.header(name, value);
         }
         // Use the authenticated turn owner, never caller-supplied metadata or headers.
-        req.header(
+        req = req.header(
             nasiko_agent_proxy::headers::HEADER_X_USER_ID,
             user_id.to_string(),
-        )
+        );
+        if let Some(email) = caller_email.as_deref() {
+            req = req.header(nasiko_agent_proxy::headers::HEADER_X_USER_EMAIL, email);
+        }
+        if let Some(org_id) = caller_org_id.as_deref() {
+            req = req.header(nasiko_agent_proxy::headers::HEADER_X_ORG_ID, org_id);
+        }
+        req
     };
 
     // In flight until the agent's reply is complete. Starts as `Error`, so the early returns

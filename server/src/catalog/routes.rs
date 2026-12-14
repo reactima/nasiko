@@ -647,6 +647,35 @@ pub(crate) async fn list(
         Err(e) => return e.into_response(),
     };
 
+    if !claims.is_superuser && crate::openfga::is_enabled() {
+        let allowed_names = crate::openfga::list_invokable_agent_names(&state.db, &claims)
+            .await
+            .unwrap_or_default();
+        let all_scope = ListScope {
+            user: None,
+            org_granted: Vec::new(),
+        };
+        let status = q.status.as_deref();
+        match all_scope.page(&state, q.owner, status, 1000, 0).await {
+            Ok(all_agents) => {
+                let filtered: Vec<Agent> = all_agents
+                    .into_iter()
+                    .filter(|a| a.owner_id == user_id || allowed_names.contains(&a.name))
+                    .collect();
+                let total = filtered.len() as i64;
+                let offset = q.offset.max(0) as usize;
+                let limit = q.limit.max(0) as usize;
+                let page: Vec<Agent> = filtered.into_iter().skip(offset).take(limit).collect();
+                return with_total_count(Json(page).into_response(), total);
+            }
+            Err(e) => {
+                tracing::error!(%e, "list agents (openfga): db error");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
+                    .into_response();
+            }
+        }
+    }
+
     let scope = ListScope::of(&state, user_id, claims.is_superuser).await;
     let status = q.status.as_deref();
     let page = scope.page(&state, q.owner, status, q.limit, q.offset);

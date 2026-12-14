@@ -574,6 +574,10 @@ pub async fn agent_proxy(
     }
 
     // Propagate trace context and caller identity to the agent
+    let (caller_email, caller_org_id) = match claims.user_uuid() {
+        Ok(uid) => crate::openfga::resolve_caller_headers(&state.db, uid, &claims.username).await,
+        Err(_) => (None, crate::openfga::default_org_id()),
+    };
     forwarded = forwarded
         .header(
             nasiko_agent_proxy::headers::HEADER_TRACEPARENT,
@@ -588,6 +592,12 @@ pub async fn agent_proxy(
             nasiko_agent_proxy::headers::HEADER_X_IS_SUPERUSER,
             if claims.is_superuser { "true" } else { "false" },
         );
+    if let Some(email) = caller_email.as_deref() {
+        forwarded = forwarded.header(nasiko_agent_proxy::headers::HEADER_X_USER_EMAIL, email);
+    }
+    if let Some(org_id) = caller_org_id.as_deref() {
+        forwarded = forwarded.header(nasiko_agent_proxy::headers::HEADER_X_ORG_ID, org_id);
+    }
 
     // No per-request MCP credential is forwarded: the agent calls /api/mcp with
     // its own deploy-time MCP_GATEWAY_TOKEN, and the gateway resolves the user

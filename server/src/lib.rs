@@ -6,6 +6,7 @@
 #![recursion_limit = "256"]
 
 pub mod acl;
+pub mod openfga;
 pub mod admin;
 pub mod admission;
 pub mod agent_client;

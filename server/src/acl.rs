@@ -30,6 +30,9 @@ pub async fn can_access_agent(
     claims: &crate::auth::Claims,
     agent_id: Uuid,
 ) -> bool {
+    if let Some(allowed) = crate::openfga::check_agent_access(&state.db, claims, agent_id).await {
+        return allowed;
+    }
     let identity: nasiko_auth::Identity = claims.clone().into();
     state
         .auth

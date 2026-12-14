@@ -25,6 +25,8 @@ pub const CALLER_SAFE_HEADERS: &[&str] = &[
 pub const HEADER_TRACEPARENT: &str = "traceparent";
 pub const HEADER_X_USER_ID: &str = "x-user-id";
 pub const HEADER_X_USERNAME: &str = "x-username";
+pub const HEADER_X_USER_EMAIL: &str = "x-user-email";
+pub const HEADER_X_ORG_ID: &str = "x-org-id";
 pub const HEADER_X_IS_SUPERUSER: &str = "x-is-superuser";
 
 /// Trace context and caller identity, computed server-side from the caller's already-verified
@@ -37,6 +39,8 @@ pub const IDENTITY_HEADERS: &[&str] = &[
     HEADER_TRACEPARENT,
     HEADER_X_USER_ID,
     HEADER_X_USERNAME,
+    HEADER_X_USER_EMAIL,
+    HEADER_X_ORG_ID,
     HEADER_X_IS_SUPERUSER,
 ];
 
